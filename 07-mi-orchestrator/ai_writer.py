@@ -24,8 +24,10 @@ Hard rules:
 5. Remove the "How to use" note, the candidate checkboxes and the gates block from the finished report.
 6. Language: Simplified Chinese body text; keep market/brand terms in English as in the data.
 
-Return ONLY a JSON object (no markdown fence) with exactly two keys:
-{"report_md": "<the finished report in markdown>", "decisions": [{"id": "...", "decision": "accepted|rejected", "reason": "..."}, ...]}"""
+Output format (exactly):
+1. The finished report in markdown (no code fence).
+2. Then a line containing only: ===DECISIONS===
+3. Then a JSON array of decisions: [{"id": "...", "decision": "accepted|rejected", "reason": "..."}, ...]"""
 
 
 def _post_chat(body):
@@ -37,22 +39,45 @@ def _post_chat(body):
         return json.loads(r.read())["choices"][0]["message"]["content"]
 
 
-def _chat(messages):
-    """先带 JSON 输出约束试；400（多为模型不认 response_format / temperature）退化为裸请求重试。"""
-    try:
-        return _post_chat({"model": MODEL, "messages": messages,
-                           "temperature": 0.3, "response_format": {"type": "json_object"}})
-    except urllib.error.HTTPError as e:
-        if e.code != 400:
-            raise
+def _chat_stream(messages, on_delta=None):
+    """流式读取：每个增量调 on_delta（用于实时预览）。先带 JSON 约束，400 退化裸请求。"""
+    bodies = [{"model": MODEL, "messages": messages, "stream": True,
+               "temperature": 0.3, "response_format": {"type": "json_object"}},
+              {"model": MODEL, "messages": messages, "stream": True}]
+    for bi, body in enumerate(bodies):
         try:
-            return _post_chat({"model": MODEL, "messages": messages})
-        except urllib.error.HTTPError as e2:
-            raise RuntimeError(f"HTTP {e2.code}: {e2.read()[:300].decode('utf-8', 'replace')}")
+            req = urllib.request.Request(
+                BASE_URL + "/chat/completions", data=json.dumps(body).encode(),
+                headers={"Authorization": "Bearer " + API_KEY, "Content-Type": "application/json"})
+            buf = []
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                for line in r:
+                    line = line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        delta = json.loads(data)["choices"][0].get("delta", {})
+                        chunk = delta.get("content") or ""
+                    except Exception:
+                        continue
+                    if chunk:
+                        buf.append(chunk)
+                        if on_delta:
+                            on_delta("".join(buf))
+            return "".join(buf)
+        except urllib.error.HTTPError as e:
+            if e.code == 400 and bi == 0:
+                continue  # 模型不认 response_format，退化裸请求
+            raise RuntimeError(f"HTTP {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
+    return ""
 
 
-def write_report(skeleton_md, pack_md, record_csv, candidates_csv=None, log_csv=None):
-    """返回 dict(report_md=str, record_csv=str, model=str)；任何失败返回 None。"""
+def write_report(skeleton_md, pack_md, record_csv, candidates_csv=None, log_csv=None, on_delta=None):
+    """返回 dict(report_md=str, record_csv=str, model=str)；任何失败返回 None。
+    on_delta(text)：流式回调，收到的是截至目前的全文。"""
     global LAST_ERROR
     LAST_ERROR = ""
     if not API_KEY:
@@ -64,17 +89,18 @@ def write_report(skeleton_md, pack_md, record_csv, candidates_csv=None, log_csv=
                  "# Decision candidates (analysis_record.csv)\n" + record_csv]
         if candidates_csv:
             parts.append("# Findings candidates\n" + candidates_csv)
-        if log_csv:
+        if log_csv and os.environ.get("AI_WITH_LOG") == "1":
             parts.append("# Analysis log (traced numbers; truncated to first 80 KB)\n" + log_csv[:80000])
-        raw = _chat([{"role": "system", "content": RULES},
-                     {"role": "user", "content": "\n\n".join(parts)}])
-        raw = raw.strip()
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[1] if "\n" in raw else raw[3:]
-            raw = raw.rsplit("```", 1)[0]
-        j = json.loads(raw)
-        report = j["report_md"]
-        decisions = j["decisions"]
+        raw = _chat_stream([{"role": "system", "content": RULES},
+                            {"role": "user", "content": "\n\n".join(parts)}], on_delta)
+        # 解析：===DECISIONS=== 之前是正文，之后是决策 JSON（容忍围栏）
+        body, _, dj = raw.partition("===DECISIONS===")
+        report = body.strip()
+        dj = dj.strip()
+        if dj.startswith("```"):
+            dj = dj.split("\n", 1)[1] if "\n" in dj else dj[3:]
+            dj = dj.rsplit("```", 1)[0]
+        decisions = json.loads(dj) if dj.strip() else []
         # 把决策写回 record csv（不动原列结构；没有的列补 reason/decided_by 由调用方保证存在）
         rows = list(csv.DictReader(io.StringIO(record_csv)))
         by_id = {d["id"]: d for d in decisions}

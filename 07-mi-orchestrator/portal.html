@@ -108,6 +108,8 @@ details.raw{margin-top:12px}
 details.raw summary{font-size:11px;color:var(--ink3);cursor:pointer;user-select:none}
 details.raw pre{margin-top:8px;font-size:10.5px;line-height:1.55;color:var(--ink2);white-space:pre-wrap;word-break:break-all;max-height:360px;overflow:auto;background:#fbfbfa;border:1px solid var(--line);border-radius:6px;padding:10px;font-family:var(--mono)}
 
+pre.live{display:none;margin-top:12px;width:100%;background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px 16px;font:12.5px/1.75 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto}
+pre.live.on{display:block}
 .spin{display:inline-block;width:11px;height:11px;border:2px solid #4f46e533;border-top-color:var(--acc);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-1px;margin-right:6px}
 @keyframes sp{to{transform:rotate(360deg)}}
 </style></head><body>
@@ -215,25 +217,30 @@ function runCard(j){const steps=(j.data&&j.data.steps)||[];
   links=L.length?'<div class="links">'+L.join('')+'</div>':''}
  let ai='';
  if(j.ok&&j.run_id){
-  ai='<div class="aibox"><span class="t" id="wrs-'+esc(j.run_id)+'">数据已备妥。复核各步摘要无误后再生成报告 —— 点击前不消耗 AI 额度。</span><button class="btn" id="wrb-'+esc(j.run_id)+'" onclick="wr(\''+esc(j.run_id)+'\')">生成 AI 报告</button></div>'}
+  ai='<div class="aibox"><span class="t" id="wrs-'+esc(j.run_id)+'">数据已备妥。复核各步摘要无误后再生成报告 —— 点击前不消耗 AI 额度。</span><button class="btn" id="wrb-'+esc(j.run_id)+'" onclick="wr(\''+esc(j.run_id)+'\')">生成 AI 报告</button><pre class="live" id="wrl-'+esc(j.run_id)+'"></pre></div>'}
  const badge=j.cls?'<span class="badge '+j.cls+'">'+esc(j.state)+'</span>':'';
  return '<div class="run"><div class="run-h">'+badge+'<span class="fns">'+esc(j.names.join(' + '))+'</span>'+
   '<span class="ids">'+esc(j.run_id)+' · '+esc(j.period)+(j.files.length>1?' · '+j.files.length+'分页合并':'')+'</span></div>'+
   pills+'<div class="run-b">'+links+ai+
   '<details class="raw"'+(j.rawOpen?' open':'')+'><summary>原始返回 JSON</summary><pre>'+esc(j.body)+'</pre></details></div></div>'}
 
-async function wr(rid){const btn=$('wrb-'+rid),stat=$('wrs-'+rid);if(!btn)return;btn.disabled=true;
- stat.innerHTML='<span class="spin"></span>AI 写稿中，kimi-k3 思考较慢，约 2-5 分钟，可离开稍后再看';
+async function wr(rid){const btn=$('wrb-'+rid),stat=$('wrs-'+rid),live=$('wrl-'+rid);if(!btn)return;btn.disabled=true;
+ stat.innerHTML='<span class="spin"></span>AI 思考中…开始产出后正文实时显示在下方';
+ if(live){live.classList.add('on');live.textContent=''}
+ const u='/runs/'+encodeURIComponent(rid);
+ const liveTimer=setInterval(async()=>{try{const t=await(await fetch(u+'/report_live')).text();
+  if(live&&t){live.textContent=t;live.scrollTop=live.scrollHeight}}catch(e){}},3000);
  try{
-  let r=await fetch('/runs/'+encodeURIComponent(rid)+'/write_report',{method:'POST'});
+  let r=await fetch(u+'/write_report',{method:'POST'});
   let o=await r.json();
   if(o.status==='failed')throw new Error(o.detail||'');
-  for(let i=0;i<110;i++){await new Promise(res=>setTimeout(res,5000));
-   o=await(await fetch('/runs/'+encodeURIComponent(rid)+'/write_report')).json();
-   if(o.status==='written'){stat.innerHTML='已生成 · 决策均为 draft，待 owner 签字';btn.outerHTML='<a class="rl" href="'+o.report_url+'" target="_blank">查看 AI 报告 →</a>';return}
+  for(let i=0;i<170;i++){await new Promise(res=>setTimeout(res,4000));
+   o=await(await fetch(u+'/write_report')).json();
+   if(o.status==='written'){clearInterval(liveTimer);
+    stat.innerHTML='已生成 · 决策均为 draft，待 owner 签字';btn.outerHTML='<a class="rl" href="'+o.report_url+'" target="_blank">查看完整报告 →</a>';return}
    if(o.status==='failed')throw new Error(o.detail||'unknown')}
-  throw new Error('超时：九分钟未完成，稍后再点一次')}
- catch(x){stat.textContent='失败：'+String(x.message||x).slice(0,300);btn.disabled=false}}
+  throw new Error('超时：十一分钟未完成，稍后再点一次（已写部分保留，不会重复扣太多）')}
+ catch(x){clearInterval(liveTimer);stat.textContent='失败：'+String(x.message||x).slice(0,300);btn.disabled=false}}
 
 $('f').onsubmit=async e=>{e.preventDefault();
  if(busy)return;

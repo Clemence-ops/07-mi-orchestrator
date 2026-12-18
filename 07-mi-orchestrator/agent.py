@@ -547,12 +547,24 @@ def _write_report_job(run_id):
         if not skeleton or not log:
             WRITER_JOBS[run_id] = {"status": "failed", "detail": "找不到该运行的报告材料（run_id 不存在或第 5 步未跑）"}
             return
+        live_path = os.path.join(DATA_DIR, f"{run_id}_report_live.md") if DATA_DIR else None
+
+        def _on_delta(text):
+            visible = text.partition("===DECISIONS===")[0]
+            WRITER_JOBS[run_id] = {"status": "running", "chars": len(visible)}
+            if live_path:
+                try:
+                    with open(live_path, "w", encoding="utf-8") as f:
+                        f.write(visible)
+                except OSError:
+                    pass
+
         ai = ai_writer.write_report(
             skeleton.decode("utf-8", "replace"),
             (m.get("analysis_pack.md") or b"").decode("utf-8", "replace"),
             (m.get("analysis_record.csv") or b"id,decision,reason,report_section,decided_by\n").decode("utf-8", "replace"),
             (m.get("findings_candidates.csv") or b"").decode("utf-8", "replace") or None,
-            log.decode("utf-8", "replace"))
+            log.decode("utf-8", "replace"), on_delta=_on_delta)
         if not ai:
             WRITER_JOBS[run_id] = {"status": "failed", "detail": "AI 写稿失败：" + (ai_writer.LAST_ERROR or "未知原因")}
             return
@@ -641,6 +653,16 @@ def _md_html(md):
     if in_table:
         out.append("</table>")
     return "\n".join(out)
+
+
+@app.get("/runs/{run_id}/report_live", response_class=PlainTextResponse)
+def report_live(run_id: str):
+    """写稿过程中的实时 markdown（边写边出）。"""
+    _rid(run_id)
+    p = os.path.join(DATA_DIR or "", f"{run_id}_report_live.md")
+    if not DATA_DIR or not os.path.exists(p):
+        return ""
+    return open(p, encoding="utf-8").read()
 
 
 @app.get("/runs/{run_id}/report", response_class=HTMLResponse)
