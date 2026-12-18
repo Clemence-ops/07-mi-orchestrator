@@ -442,11 +442,16 @@ def run_pipeline(run_id, keywords_bytes, keywords_name, period, country, platfor
         if not report or not log:
             raise HTTPException(422, "report 产物缺少 report_skeleton.md/report.md 或 analysis_log.csv")
 
-        # AI 写手（可选）：配置了 AI_API_KEY 就自动把骨架写成正文、裁决候选（全部标 draft，owner 签字才算数）。
-        # 失败或未配置时静默退回"待人工填写"状态，链路不受影响。
+        # AI 写手：默认跑完不自动写（数据先由人复核）；门户确认后走 POST /runs/{run_id}/write_report。
+        # 设环境变量 AI_AUTO=1 可恢复"跑完自动写"。
         ai = None
         ai_err = ""
+        if os.environ.get("AI_AUTO", "") != "1":
+            rec["ai_writer"] = {"status": "awaiting_confirm",
+                                "note": "链路已跑完，数据待人复核；确认后点门户上的「生成 AI 报告」"}
         try:
+            if os.environ.get("AI_AUTO", "") != "1":
+                raise RuntimeError("awaiting confirm")
             import ai_writer
             ai = ai_writer.write_report(
                 report[1].decode("utf-8", "replace"),
@@ -458,7 +463,9 @@ def run_pipeline(run_id, keywords_bytes, keywords_name, period, country, platfor
         except Exception as e:
             ai = None
             ai_err = f"{type(e).__name__}: {e}"
-        if ai:
+        if rec.get("ai_writer", {}).get("status") == "awaiting_confirm":
+            pass  # 人工确认制：本轮不写稿
+        elif ai:
             report = ("report.md", ai["report_md"].encode("utf-8"))
             record = ("analysis_record.csv", ai["record_csv"].encode("utf-8"))
             rec["ai_writer"] = {"status": "written", "model": ai["model"],
@@ -508,6 +515,118 @@ def ai_ping():
     import ai_writer
     ok, detail = ai_writer.ping()
     return {"ok": ok, "detail": detail, "model": ai_writer.MODEL, "base_url": ai_writer.BASE_URL}
+
+
+def _report_materials(run_id):
+    """从 report 服务拉回最终累积 zip，取写报告所需的材料。"""
+    base = SERVICES.get("report")
+    if not base:
+        raise HTTPException(500, "REPORT_URL 未配置")
+    with httpx.Client(timeout=TIMEOUT) as c:
+        z = _download(c, base, run_id)
+    with zipfile.ZipFile(io.BytesIO(z)) as zf:
+        names = {os.path.basename(n): n for n in zf.namelist()
+                 if "/5_analysis/" in n.replace("\\", "/") or n.startswith("5_analysis/")}
+        def grab(b):
+            n = names.get(b)
+            return zf.read(n) if n else None
+        return {k: grab(k) for k in ("report_skeleton.md", "report.md", "analysis_pack.md",
+                                     "analysis_record.csv", "findings_candidates.csv", "analysis_log.csv")}
+
+
+@app.post("/runs/{run_id}/write_report")
+def write_report(run_id: str):
+    """人工确认后生成 AI 报告：拉回该运行的第 5 步材料 → AI 写稿 → 存草稿 → 跑门禁。"""
+    _rid(run_id)
+    import ai_writer
+    m = _report_materials(run_id)
+    skeleton = m.get("report_skeleton.md") or m.get("report.md")
+    log = m.get("analysis_log.csv")
+    if not skeleton or not log:
+        raise HTTPException(404, "找不到该运行的报告材料（run_id 不存在或第 5 步未跑）")
+    ai = ai_writer.write_report(
+        skeleton.decode("utf-8", "replace"),
+        (m.get("analysis_pack.md") or b"").decode("utf-8", "replace"),
+        (m.get("analysis_record.csv") or b"id,decision,reason,report_section,decided_by\n").decode("utf-8", "replace"),
+        (m.get("findings_candidates.csv") or b"").decode("utf-8", "replace") or None,
+        log.decode("utf-8", "replace"))
+    if not ai:
+        raise HTTPException(502, "AI 写稿失败：" + (ai_writer.LAST_ERROR or "未知原因"))
+    if DATA_DIR:
+        try:
+            with open(os.path.join(DATA_DIR, f"{run_id}_report_draft.md"), "w", encoding="utf-8") as f:
+                f.write(ai["report_md"])
+            with open(os.path.join(DATA_DIR, f"{run_id}_record_draft.csv"), "w", encoding="utf-8") as f:
+                f.write(ai["record_csv"])
+        except OSError:
+            pass
+    check = None
+    try:
+        with httpx.Client(timeout=TIMEOUT) as c:
+            files = {"report": ("report.md", ai["report_md"].encode("utf-8")),
+                     "log": ("analysis_log.csv", log),
+                     "record": ("analysis_record.csv", ai["record_csv"].encode("utf-8"))}
+            if m.get("findings_candidates.csv"):
+                files["candidates"] = ("findings_candidates.csv", m["findings_candidates.csv"])
+            r = _post(c, "report", "/check", files=files, data={"strict": "true"})
+            if r.status_code == 200:
+                check = _json(r, "report check")
+    except Exception:
+        check = None
+    return {"status": "written", "model": ai["model"], "report_url": f"/runs/{run_id}/report",
+            "note": "决策全部为 draft (ai)，owner 签字后才可交付",
+            "check": {"passed": (check or {}).get("passed"),
+                      "output": ((check or {}).get("output") or "")[:2000]}}
+
+
+def _md_html(md):
+    """极简 Markdown 渲染（标题/加粗/列表/表格），不引外部依赖。"""
+    import html as _h
+    def inline(t):
+        return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", _h.escape(t))
+    out, in_table, tag = [], False, "td"
+    for line in md.splitlines():
+        st = line.strip()
+        if st.startswith("|") and st.endswith("|"):
+            cells = [inline(c.strip()) for c in st.strip("|").split("|")]
+            if all(set(c) <= set(":- ") for c in cells):
+                continue
+            if not in_table:
+                out.append("<table>"); in_table, tag = True, "th"
+            out.append("<tr>" + "".join(f"<{tag}>{c}</{tag}>" for c in cells) + "</tr>")
+            tag = "td"
+            continue
+        if in_table:
+            out.append("</table>"); in_table = False
+        if st.startswith("### "):
+            out.append(f"<h3>{inline(st[4:])}</h3>")
+        elif st.startswith("## "):
+            out.append(f"<h2>{inline(st[3:])}</h2>")
+        elif st.startswith("# "):
+            out.append(f"<h1>{inline(st[2:])}</h1>")
+        elif st.startswith("- "):
+            out.append(f"<li>{inline(st[2:])}</li>")
+        elif st:
+            out.append(f"<p>{inline(st)}</p>")
+    if in_table:
+        out.append("</table>")
+    return "\n".join(out)
+
+
+@app.get("/runs/{run_id}/report", response_class=HTMLResponse)
+def report_page(run_id: str):
+    """AI 报告草稿的阅读页面（排版后的 HTML，不是 JSON）。"""
+    _rid(run_id)
+    p = os.path.join(DATA_DIR or "", f"{run_id}_report_draft.md")
+    if not DATA_DIR or not os.path.exists(p):
+        raise HTTPException(404, "还没有报告草稿：先在门户点「生成 AI 报告」")
+    body = _md_html(open(p, encoding="utf-8").read())
+    return ("<!doctype html><meta charset='utf-8'><title>报告草稿 " + run_id + "</title>"
+            "<style>body{max-width:860px;margin:40px auto;padding:0 20px;font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;line-height:1.7;color:#1c1c1e}"
+            "table{border-collapse:collapse;margin:12px 0}td,th{border:1px solid #ccc;padding:4px 10px;font-size:14px}"
+            "li{margin:4px 0}.bar{background:#fff8e6;border:1px solid #f0c36d;padding:10px 14px;border-radius:8px;font-size:13px;margin-bottom:24px}</style>"
+            f"<div class='bar'>AI 草稿（决策全部为 draft，owner 签字后才可交付）· run_id: {run_id} · "
+            f"<a href='/runs/{run_id}/ai_report'>下载 Markdown</a></div>" + body)
 
 
 @app.get("/", response_class=HTMLResponse)

@@ -28,14 +28,27 @@ Return ONLY a JSON object (no markdown fence) with exactly two keys:
 {"report_md": "<the finished report in markdown>", "decisions": [{"id": "...", "decision": "accepted|rejected", "reason": "..."}, ...]}"""
 
 
-def _chat(messages):
+def _post_chat(body):
     req = urllib.request.Request(
         BASE_URL + "/chat/completions",
-        data=json.dumps({"model": MODEL, "messages": messages,
-                         "temperature": 0.3, "response_format": {"type": "json_object"}}).encode(),
+        data=json.dumps(body).encode(),
         headers={"Authorization": "Bearer " + API_KEY, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         return json.loads(r.read())["choices"][0]["message"]["content"]
+
+
+def _chat(messages):
+    """先带 JSON 输出约束试；400（多为模型不认 response_format / temperature）退化为裸请求重试。"""
+    try:
+        return _post_chat({"model": MODEL, "messages": messages,
+                           "temperature": 0.3, "response_format": {"type": "json_object"}})
+    except urllib.error.HTTPError as e:
+        if e.code != 400:
+            raise
+        try:
+            return _post_chat({"model": MODEL, "messages": messages})
+        except urllib.error.HTTPError as e2:
+            raise RuntimeError(f"HTTP {e2.code}: {e2.read()[:300].decode('utf-8', 'replace')}")
 
 
 def write_report(skeleton_md, pack_md, record_csv, candidates_csv=None, log_csv=None):
@@ -55,6 +68,10 @@ def write_report(skeleton_md, pack_md, record_csv, candidates_csv=None, log_csv=
             parts.append("# Analysis log (traced numbers; may be long)\n" + log_csv)
         raw = _chat([{"role": "system", "content": RULES},
                      {"role": "user", "content": "\n\n".join(parts)}])
+        raw = raw.strip()
+        if raw.startswith("```"):
+            raw = raw.split("\n", 1)[1] if "\n" in raw else raw[3:]
+            raw = raw.rsplit("```", 1)[0]
         j = json.loads(raw)
         report = j["report_md"]
         decisions = j["decisions"]

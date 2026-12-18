@@ -110,21 +110,28 @@ f.onsubmit=async e=>{e.preventDefault();
  if(normP(f.period.value)===null){out.innerHTML='<span class=err>period 要写成 YYYY-MM（如 2026-12）</span>';return}
  const noP=R.filter(x=>!periodOf(x));
  if(noP.length){out.innerHTML='<span class=err>请填写 period：这些文件名里没有月份 — '+esc(noP.map(x=>x.file.name).join('、'))+'</span>';return}
- const mode=f.mode.value,jobs=R.map((x,i)=>({file:x.file,period:periodOf(x),run_id:rid(i),state:'等待中',cls:'',body:'',links:''}));
- const show=()=>{out.innerHTML=jobs.map(j=>'<details'+(jobs.length===1&&j.body?' open':'')+'><summary>'+esc(j.file.name)+
-  ' <small>run_id: '+esc(j.run_id)+' · period: '+esc(j.period)+(G.length?' · + '+G.length+' 个 Google 文件':'')+'</small> — <span class="'+j.cls+'">'+esc(j.state)+'</span></summary>'+j.links+esc(j.body)+'</details>').join('')};
+ const mode=f.mode.value,jobs=[{files:R.map(x=>x.file),names:R.map(x=>x.file.name),period:periodOf(R[0]),run_id:rid(),state:'等待中',cls:'',body:'',links:'',actions:''}];
+ const show=()=>{out.innerHTML=jobs.map(j=>'<details'+(j.body?' open':'')+'><summary>'+esc(j.names.join(' + '))+
+  ' <small>run_id: '+esc(j.run_id)+' · period: '+esc(j.period)+(G.length?' · + '+G.length+' 个 Google 文件':'')+(j.files.length>1?' · '+j.files.length+' 个分页已合并':'')+'</small> — <span class="'+j.cls+'">'+esc(j.state)+'</span></summary>'+j.links+(j.actions||'')+esc(j.body)+'</details>').join('')};
  busy=true;go.disabled=true;show();
  for(const j of jobs){j.state='运行中…（可能需要几分钟）';show();
   const fd=new FormData(f);fd.delete('mode');fd.set('run_id',j.run_id);if(mode!=='run_chain')fd.delete('allow_shard');
-  fd.set('keywords',j.file);fd.set('period',j.period);for(const g of G)fd.append('trends',g.file);if(df.files[0])fd.set('definition',df.files[0]);
+  for(const kf of j.files)fd.append('keywords',kf);fd.set('period',j.period);for(const g of G)fd.append('trends',g.file);if(df.files[0])fd.set('definition',df.files[0]);
   try{const r=await fetch('/'+mode,{method:'POST',body:fd});const t=await r.text();
    let o=null;try{o=JSON.parse(t);j.body=JSON.stringify(o,null,2)}catch{j.body=t}
    j.links=links(o);
    if(!r.ok){j.cls='err';j.state='失败 · HTTP '+r.status+(o&&(o.verdict||typeof o.detail==='string')?' · '+String(o.verdict||o.detail).slice(0,160):'')}
-   else if(o&&o.check&&!o.check.passed){j.cls='warn';j.state='已跑完 · 报告待填写/签名后才可交付'}
+   else if(o&&o.check&&!o.check.passed){j.cls='warn';j.state='已跑完 · 数据待复核，确认后可生成 AI 报告'}
    else{j.cls='ok';j.state='完成'}
+   if(r.ok&&o&&j.run_id)j.actions='<div style="margin:10px 0"><button onclick="wr(\''+esc(j.run_id)+'\',this)">生成 AI 报告</button> <span class=wrstat style="font-size:13px;color:#9aa4b2"></span></div>';
    if(o&&o.google&&o.google.warning){j.cls=j.cls==='ok'?'warn':j.cls;j.state+=' · Google 数据未进入本次运行'}}
   catch(x){j.state='请求失败';j.cls='err';j.body=String(x)}
   show()}
  busy=false;go.disabled=false};
+async function wr(rid,btn){btn.disabled=true;const stat=btn.parentElement.querySelector('.wrstat');
+ stat.textContent='AI 写稿中…（大约 1-2 分钟，不要关页面）';
+ try{const r=await fetch('/runs/'+encodeURIComponent(rid)+'/write_report',{method:'POST'});const o=await r.json();
+  if(r.ok&&o.status==='written'){stat.innerHTML=' 已生成 → <a href="'+o.report_url+'" target="_blank"><b>查看 AI 报告</b></a>（draft，待 owner 签字）'}
+  else{stat.textContent=' 失败：'+String(o.detail||r.status).slice(0,200);btn.disabled=false}}
+ catch(x){stat.textContent=' 请求失败：'+x;btn.disabled=false}}
 </script></body></html>
