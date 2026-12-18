@@ -11,7 +11,7 @@ import csv, io, json, os, urllib.request, urllib.error
 BASE_URL = os.environ.get("AI_BASE_URL", "https://api.moonshot.cn/v1").rstrip("/")
 API_KEY = os.environ.get("AI_API_KEY", "")
 MODEL = os.environ.get("AI_MODEL", "kimi-k2-0905-preview")
-TIMEOUT = float(os.environ.get("AI_TIMEOUT", "300"))
+TIMEOUT = float(os.environ.get("AI_TIMEOUT", "900"))  # kimi-k3 推理慢，给 15 分钟
 LAST_ERROR = ""
 
 RULES = """You are the analyst for a market-insight pipeline. The deterministic engine has prepared everything; you write the report body.
@@ -65,7 +65,7 @@ def write_report(skeleton_md, pack_md, record_csv, candidates_csv=None, log_csv=
         if candidates_csv:
             parts.append("# Findings candidates\n" + candidates_csv)
         if log_csv:
-            parts.append("# Analysis log (traced numbers; may be long)\n" + log_csv)
+            parts.append("# Analysis log (traced numbers; truncated to first 80 KB)\n" + log_csv[:80000])
         raw = _chat([{"role": "system", "content": RULES},
                      {"role": "user", "content": "\n\n".join(parts)}])
         raw = raw.strip()
