@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""AI 写手：把第 5 步的报告骨架和弹药库交给 LLM，产出报告正文和候选决策。
+
+设计约束（来自链路既定规则）：
+- AI 只填写骨架里 [write] 标记的空位，数字必须原文引用；
+- 候选决策由 AI 提出，decided_by 一律标 "draft (ai)"，只有 owner 签字才转正式；
+- 任何失败（无 key、超时、格式不对）都返回 None，链路退回"待人工填写"状态，不阻塞。
+"""
+import csv, io, json, os, urllib.request, urllib.error
+
+BASE_URL = os.environ.get("AI_BASE_URL", "https://api.moonshot.cn/v1").rstrip("/")
+API_KEY = os.environ.get("AI_API_KEY", "")
+MODEL = os.environ.get("AI_MODEL", "kimi-k2-0905-preview")
+TIMEOUT = float(os.environ.get("AI_TIMEOUT", "300"))
+
+RULES = """You are the analyst for a market-insight pipeline. The deterministic engine has prepared everything; you write the report body.
+
+Hard rules:
+1. Fill ONLY the slots marked [write] in the skeleton. Keep every other line byte-identical: structure, numbers, grades, gates.
+2. Quote every number exactly as shown in the skeleton (each is traced in the analysis log). Never compute new numbers, never invent a source.
+3. Respect the Gates block: suppressed measures must never appear in the body as findings.
+4. Decide every candidate listed in analysis_record.csv: decision = accepted / rejected, reason = one sentence, decided_by = "draft (ai)". Accepted findings are written into their section in plain words; rejected ones stay out of the report.
+5. Remove the "How to use" note, the candidate checkboxes and the gates block from the finished report.
+6. Language: Simplified Chinese body text; keep market/brand terms in English as in the data.
+
+Return ONLY a JSON object (no markdown fence) with exactly two keys:
+{"report_md": "<the finished report in markdown>", "decisions": [{"id": "...", "decision": "accepted|rejected", "reason": "..."}, ...]}"""
+
+
+def _chat(messages):
+    req = urllib.request.Request(
+        BASE_URL + "/chat/completions",
+        data=json.dumps({"model": MODEL, "messages": messages,
+                         "temperature": 0.3, "response_format": {"type": "json_object"}}).encode(),
+        headers={"Authorization": "Bearer " + API_KEY, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        return json.loads(r.read())["choices"][0]["message"]["content"]
+
+
+def write_report(skeleton_md, pack_md, record_csv, candidates_csv=None, log_csv=None):
+    """返回 dict(report_md=str, record_csv=str, model=str)；任何失败返回 None。"""
+    if not API_KEY:
+        return None
+    try:
+        parts = ["# Report skeleton\n" + skeleton_md,
+                 "# Analysis pack (what was prepared)\n" + pack_md,
+                 "# Decision candidates (analysis_record.csv)\n" + record_csv]
+        if candidates_csv:
+            parts.append("# Findings candidates\n" + candidates_csv)
+        if log_csv:
+            parts.append("# Analysis log (traced numbers; may be long)\n" + log_csv)
+        raw = _chat([{"role": "system", "content": RULES},
+                     {"role": "user", "content": "\n\n".join(parts)}])
+        j = json.loads(raw)
+        report = j["report_md"]
+        decisions = j["decisions"]
+        # 把决策写回 record csv（不动原列结构；没有的列补 reason/decided_by 由调用方保证存在）
+        rows = list(csv.DictReader(io.StringIO(record_csv)))
+        by_id = {d["id"]: d for d in decisions}
+        for r in rows:
+            d = by_id.get(r.get("id"))
+            if d:
+                r["decision"] = d.get("decision", "")
+                r["reason"] = d.get("reason", "")
+                r["decided_by"] = "draft (ai)"
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=rows[0].keys() if rows else ["id", "decision", "reason", "report_section", "decided_by"])
+        w.writeheader()
+        w.writerows(rows)
+        return {"report_md": report, "record_csv": buf.getvalue(), "model": MODEL}
+    except Exception:
+        return None

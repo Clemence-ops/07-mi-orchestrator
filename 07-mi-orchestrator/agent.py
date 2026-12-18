@@ -397,6 +397,35 @@ def run_pipeline(run_id, keywords_bytes, keywords_name, period, country, platfor
             candidates = grab("findings_candidates.csv")
         if not report or not log:
             raise HTTPException(422, "report 产物缺少 report_skeleton.md/report.md 或 analysis_log.csv")
+
+        # AI 写手（可选）：配置了 AI_API_KEY 就自动把骨架写成正文、裁决候选（全部标 draft，owner 签字才算数）。
+        # 失败或未配置时静默退回"待人工填写"状态，链路不受影响。
+        pack = grab("analysis_pack.md")
+        ai = None
+        try:
+            import ai_writer
+            ai = ai_writer.write_report(
+                report[1].decode("utf-8", "replace"),
+                (pack[1].decode("utf-8", "replace") if pack else ""),
+                (record[1].decode("utf-8", "replace") if record else "id,decision,reason,report_section,decided_by\n"),
+                (candidates[1].decode("utf-8", "replace") if candidates else None),
+                log[1].decode("utf-8", "replace"))
+        except Exception:
+            ai = None
+        if ai:
+            report = ("report.md", ai["report_md"].encode("utf-8"))
+            record = ("analysis_record.csv", ai["record_csv"].encode("utf-8"))
+            rec["ai_writer"] = {"status": "written", "model": ai["model"],
+                                "note": "决策全部为 draft (ai)，owner 签字后才可交付"}
+            if DATA_DIR:
+                try:
+                    with open(os.path.join(DATA_DIR, f"{run_id}_report_draft.md"), "w", encoding="utf-8") as f:
+                        f.write(ai["report_md"])
+                except OSError:
+                    pass
+        else:
+            rec["ai_writer"] = {"status": "skipped", "note": "未配置 AI_API_KEY 或调用失败，报告待人工填写"}
+
         files = {"report": report, "log": log}
         if record:
             files["record"] = record
@@ -416,6 +445,14 @@ def run_pipeline(run_id, keywords_bytes, keywords_name, period, country, platfor
     rec["verdict"] = ("OK：严格校验通过，可交付" if rec["check"]["passed"] else
                       "链路已跑完，报告尚不可交付：骨架待填写、候选决策待 owner 签名（明细见 check.output）")
     return _remember(run_id, rec)
+
+
+@app.get("/runs/{run_id}/ai_report", response_class=PlainTextResponse)
+def ai_report(run_id: str):
+    p = os.path.join(DATA_DIR or "", f"{run_id}_report_draft.md")
+    if not DATA_DIR or not os.path.exists(p):
+        raise HTTPException(404, "no ai report draft (AI writer not run or failed)")
+    return open(p, encoding="utf-8").read()
 
 
 @app.get("/", response_class=HTMLResponse)
