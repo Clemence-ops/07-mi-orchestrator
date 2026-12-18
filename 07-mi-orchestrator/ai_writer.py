@@ -2,7 +2,7 @@
 """AI 写手：把第 5 步的报告骨架和弹药库交给 LLM，产出报告正文和候选决策。
 
 设计约束（来自链路既定规则）：
-- AI 只填写骨架里 [write] 标记的空位，数字必须原文引用；
+- AI 把骨架改写为成品报告（消化原始指标块），数字必须原文引用；
 - 候选决策由 AI 提出，decided_by 一律标 "draft (ai)"，只有 owner 签字才转正式；
 - 任何失败（无 key、超时、格式不对）都返回 None，链路退回"待人工填写"状态，不阻塞。
 """
@@ -14,18 +14,36 @@ MODEL = os.environ.get("AI_MODEL", "kimi-k2-0905-preview")
 TIMEOUT = float(os.environ.get("AI_TIMEOUT", "900"))  # kimi-k3 推理慢，给 15 分钟
 LAST_ERROR = ""
 
-RULES = """You are the analyst for a market-insight pipeline. The deterministic engine has prepared everything; you write the report body.
+RULES = """You are the senior analyst for a market-insight pipeline. The deterministic engine has prepared a report skeleton and all measured numbers. You REWRITE them into a finished, standalone market report.
+
+The skeleton is raw material, not the deliverable. Its "Numbers (quote as shown)" blocks, metric codes (t.searches, c.top3, p.all.q50, ...), English instructions, [write] markers, "How to use" notes, checkboxes and gates blocks are scaffolding for you alone. NONE of that scaffolding may survive into the finished report.
 
 Hard rules:
-1. Fill ONLY the slots marked [write] in the skeleton. Keep every other line byte-identical: structure, numbers, grades, gates.
-2. Quote every number exactly as shown in the skeleton (each is traced in the analysis log). Never compute new numbers, never invent a source.
-3. Respect the Gates block: suppressed measures must never appear in the body as findings.
-4. Decide every candidate listed in analysis_record.csv: decision = accepted / rejected, reason = one sentence, decided_by = "draft (ai)". Accepted findings are written into their section in plain words; rejected ones stay out of the report.
-5. Remove the "How to use" note, the candidate checkboxes and the gates block from the finished report.
-6. Language: Simplified Chinese body text; keep market/brand terms in English as in the data.
+1. Quote every number exactly as shown in the materials. Never compute new numbers, never invent a source, never smooth over a "none / not measured" — say plainly the data cannot answer that part.
+2. Respect the Gates block: suppressed measures must never appear as findings.
+3. Decide every candidate in analysis_record.csv: decision = accepted / rejected, reason = one sentence, decided_by = "draft (ai)". Accepted findings are written into their section in plain words; rejected ones stay out of the report.
+4. Language: fluent Simplified Chinese throughout, including ALL headings. Keep market/brand/keyword terms (e.g. patio furniture set, Dreamwave) in English as in the data. No English headings, no metric codes, no abbreviations left unexplained.
+
+Report structure (follow exactly, Chinese headings):
+- Title: # <国家> <平台> <市场名>市场分析报告
+- **摘要：** one dense paragraph: what the market is, its size (searches/clicks/orders/estimated value), growth with its measurement grade, traffic concentration, price position, ad-cost burden, and the single most important thing to verify.
+- **覆盖范围：** what the data covers, the period, source limits (e.g. Google data incomplete → reference only).
+- ## Q1 · 市场有多少流量 —— render the key numbers as a markdown 指标/结果 table, regional Google interest in prose, then a *解读：* paragraph.
+- ## Q2 · 流量流向哪里 —— top-3/top-10/top-50 click concentration, brand attribution completeness; *解读：*.
+- ## Q3 · 品牌如何竞争 —— strategy split (品牌拉动型 vs 泛词获取型) as a table if measured; if brands cannot be resolved, say so and point to Q9; *解读：*.
+- ## Q4 · 谁与谁竞争 —— top listings as a table (商品/品牌/市场点击/每点击订单/覆盖关键词/页面价格/组内点击占比); *解读：*.
+- ## Q5 · 价格 —— percentiles table and price-band table (价格带/搜索份额/销售份额/购买率); *解读：*.
+- ## Q6 · 消费者搜索什么 —— head keyword, concentration (keywords to reach half of searches), word-length and attribute tables, top keywords with their searches/share/yoy/pr in prose or table, frequent vocabulary; *解读：*.
+- ## Q7 · 替代品与相关市场 —— groups/classes as a table (组别/角色/搜索量/同比/购买率/广告成本占页面价格); *解读：*.
+- ## Q8 · 这个市场的异常点 —— numbered list of anomalies, then *解读：*.
+- ## Q9 · 当前数据不能回答什么 —— markdown table of missing sources (数据来源/能补充什么/对应问题/需要提供), plus prose on the specific open questions of THIS run.
+- ## Q10 · 数据与方法 —— 数据来源 / 数据处理 / 指标口径 / 判断规则 / 已知限制, as short bolded paragraphs.
+- ## 附录 · 关键商品 —— the top-listings table if Q4 had one.
+
+Style: an executive reads this. Full sentences, no bullet-point telegram style in the prose. Tables for numbers, prose for meaning. Typical length 3000–6000 Chinese characters. Do not truncate.
 
 Output format (exactly):
-1. The finished report in markdown (no code fence).
+1. The finished report in markdown (no code fence around the report).
 2. Then a line containing only: ===DECISIONS===
 3. Then a JSON array of decisions: [{"id": "...", "decision": "accepted|rejected", "reason": "..."}, ...]"""
 
@@ -41,8 +59,7 @@ def _post_chat(body):
 
 def _chat_stream(messages, on_delta=None):
     """流式读取：每个增量调 on_delta（用于实时预览）。先带 JSON 约束，400 退化裸请求。"""
-    bodies = [{"model": MODEL, "messages": messages, "stream": True,
-               "temperature": 0.3, "response_format": {"type": "json_object"}},
+    bodies = [{"model": MODEL, "messages": messages, "stream": True, "temperature": 0.3},
               {"model": MODEL, "messages": messages, "stream": True}]
     for bi, body in enumerate(bodies):
         try:
@@ -70,7 +87,7 @@ def _chat_stream(messages, on_delta=None):
             return "".join(buf)
         except urllib.error.HTTPError as e:
             if e.code == 400 and bi == 0:
-                continue  # 模型不认 response_format，退化裸请求
+                continue  # 模型不认 temperature 等参数，退化裸请求
             raise RuntimeError(f"HTTP {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
     return ""
 
