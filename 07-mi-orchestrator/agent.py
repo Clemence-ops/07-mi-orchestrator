@@ -395,12 +395,12 @@ def run_pipeline(run_id, keywords_bytes, keywords_name, period, country, platfor
             log = grab("analysis_log.csv")
             record = grab("analysis_record.csv")
             candidates = grab("findings_candidates.csv")
+            pack = grab("analysis_pack.md")
         if not report or not log:
             raise HTTPException(422, "report 产物缺少 report_skeleton.md/report.md 或 analysis_log.csv")
 
         # AI 写手（可选）：配置了 AI_API_KEY 就自动把骨架写成正文、裁决候选（全部标 draft，owner 签字才算数）。
         # 失败或未配置时静默退回"待人工填写"状态，链路不受影响。
-        pack = grab("analysis_pack.md")
         ai = None
         try:
             import ai_writer
