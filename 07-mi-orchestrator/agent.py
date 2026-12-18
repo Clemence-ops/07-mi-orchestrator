@@ -1,5 +1,5 @@
 # 市场链路调度 Agent（Railway 单文件服务）+ 上传门户
-import base64, csv, hashlib, io, os, re, json, secrets, time, zipfile
+import base64, csv, hashlib, io, os, re, json, secrets, threading, time, zipfile
 import httpx
 from fastapi import FastAPI, File, UploadFile, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
@@ -534,49 +534,79 @@ def _report_materials(run_id):
                                      "analysis_record.csv", "findings_candidates.csv", "analysis_log.csv")}
 
 
+WRITER_JOBS = {}
+
+
+def _write_report_job(run_id):
+    """后台写稿：任何异常都落进 WRITER_JOBS，不让请求吊死。"""
+    try:
+        import ai_writer
+        m = _report_materials(run_id)
+        skeleton = m.get("report_skeleton.md") or m.get("report.md")
+        log = m.get("analysis_log.csv")
+        if not skeleton or not log:
+            WRITER_JOBS[run_id] = {"status": "failed", "detail": "找不到该运行的报告材料（run_id 不存在或第 5 步未跑）"}
+            return
+        ai = ai_writer.write_report(
+            skeleton.decode("utf-8", "replace"),
+            (m.get("analysis_pack.md") or b"").decode("utf-8", "replace"),
+            (m.get("analysis_record.csv") or b"id,decision,reason,report_section,decided_by\n").decode("utf-8", "replace"),
+            (m.get("findings_candidates.csv") or b"").decode("utf-8", "replace") or None,
+            log.decode("utf-8", "replace"))
+        if not ai:
+            WRITER_JOBS[run_id] = {"status": "failed", "detail": "AI 写稿失败：" + (ai_writer.LAST_ERROR or "未知原因")}
+            return
+        if DATA_DIR:
+            try:
+                with open(os.path.join(DATA_DIR, f"{run_id}_report_draft.md"), "w", encoding="utf-8") as f:
+                    f.write(ai["report_md"])
+                with open(os.path.join(DATA_DIR, f"{run_id}_record_draft.csv"), "w", encoding="utf-8") as f:
+                    f.write(ai["record_csv"])
+            except OSError:
+                pass
+        check = None
+        try:
+            with httpx.Client(timeout=TIMEOUT) as c:
+                files = {"report": ("report.md", ai["report_md"].encode("utf-8")),
+                         "log": ("analysis_log.csv", log),
+                         "record": ("analysis_record.csv", ai["record_csv"].encode("utf-8"))}
+                if m.get("findings_candidates.csv"):
+                    files["candidates"] = ("findings_candidates.csv", m["findings_candidates.csv"])
+                r = _post(c, "report", "/check", files=files, data={"strict": "true"})
+                if r.status_code == 200:
+                    check = _json(r, "report check")
+        except Exception:
+            check = None
+        WRITER_JOBS[run_id] = {"status": "written", "model": ai["model"],
+                               "report_url": f"/runs/{run_id}/report",
+                               "note": "决策全部为 draft (ai)，owner 签字后才可交付",
+                               "check": {"passed": (check or {}).get("passed"),
+                                         "output": ((check or {}).get("output") or "")[:2000]}}
+    except Exception as e:
+        WRITER_JOBS[run_id] = {"status": "failed", "detail": f"{type(e).__name__}: {e}"[:400]}
+
+
 @app.post("/runs/{run_id}/write_report")
 def write_report(run_id: str):
-    """人工确认后生成 AI 报告：拉回该运行的第 5 步材料 → AI 写稿 → 存草稿 → 跑门禁。"""
+    """启动后台写稿（立即返回）。状态走 GET 同名接口轮询。"""
     _rid(run_id)
-    import ai_writer
-    m = _report_materials(run_id)
-    skeleton = m.get("report_skeleton.md") or m.get("report.md")
-    log = m.get("analysis_log.csv")
-    if not skeleton or not log:
-        raise HTTPException(404, "找不到该运行的报告材料（run_id 不存在或第 5 步未跑）")
-    ai = ai_writer.write_report(
-        skeleton.decode("utf-8", "replace"),
-        (m.get("analysis_pack.md") or b"").decode("utf-8", "replace"),
-        (m.get("analysis_record.csv") or b"id,decision,reason,report_section,decided_by\n").decode("utf-8", "replace"),
-        (m.get("findings_candidates.csv") or b"").decode("utf-8", "replace") or None,
-        log.decode("utf-8", "replace"))
-    if not ai:
-        raise HTTPException(502, "AI 写稿失败：" + (ai_writer.LAST_ERROR or "未知原因"))
-    if DATA_DIR:
-        try:
-            with open(os.path.join(DATA_DIR, f"{run_id}_report_draft.md"), "w", encoding="utf-8") as f:
-                f.write(ai["report_md"])
-            with open(os.path.join(DATA_DIR, f"{run_id}_record_draft.csv"), "w", encoding="utf-8") as f:
-                f.write(ai["record_csv"])
-        except OSError:
-            pass
-    check = None
-    try:
-        with httpx.Client(timeout=TIMEOUT) as c:
-            files = {"report": ("report.md", ai["report_md"].encode("utf-8")),
-                     "log": ("analysis_log.csv", log),
-                     "record": ("analysis_record.csv", ai["record_csv"].encode("utf-8"))}
-            if m.get("findings_candidates.csv"):
-                files["candidates"] = ("findings_candidates.csv", m["findings_candidates.csv"])
-            r = _post(c, "report", "/check", files=files, data={"strict": "true"})
-            if r.status_code == 200:
-                check = _json(r, "report check")
-    except Exception:
-        check = None
-    return {"status": "written", "model": ai["model"], "report_url": f"/runs/{run_id}/report",
-            "note": "决策全部为 draft (ai)，owner 签字后才可交付",
-            "check": {"passed": (check or {}).get("passed"),
-                      "output": ((check or {}).get("output") or "")[:2000]}}
+    cur = WRITER_JOBS.get(run_id, {})
+    if cur.get("status") == "running":
+        return {"status": "running"}
+    if cur.get("status") == "written":
+        return cur
+    WRITER_JOBS[run_id] = {"status": "running"}
+    threading.Thread(target=_write_report_job, args=(run_id,), daemon=True).start()
+    return {"status": "running"}
+
+
+@app.get("/runs/{run_id}/write_report")
+def write_report_status(run_id: str):
+    _rid(run_id)
+    j = WRITER_JOBS.get(run_id)
+    if not j and DATA_DIR and os.path.exists(os.path.join(DATA_DIR, f"{run_id}_report_draft.md")):
+        return {"status": "written", "report_url": f"/runs/{run_id}/report", "note": "（重启前生成的草稿）"}
+    return j or {"status": "idle"}
 
 
 def _md_html(md):

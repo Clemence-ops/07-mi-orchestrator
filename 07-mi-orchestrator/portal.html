@@ -1,137 +1,223 @@
-<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Market Intelligence · Upload</title>
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>市场链路 · 控制台</title>
 <style>
-body{font-family:system-ui,sans-serif;background:#0f1115;color:#e6e6e6;margin:0;display:flex;justify-content:center;padding:32px}
-main{width:100%;max-width:680px}h1{font-size:22px}
-.card{background:#181b22;border:1px solid #2a2f3a;border-radius:12px;padding:20px;margin-bottom:16px}
-label{display:block;font-size:13px;color:#9aa4b2;margin:12px 0 4px}
-input,select{width:100%;box-sizing:border-box;padding:9px;border-radius:8px;border:1px solid #2a2f3a;background:#0f1115;color:#e6e6e6}
-.drop{border:2px dashed #3a4150;border-radius:12px;padding:28px;text-align:center;cursor:pointer;color:#9aa4b2}
-.drop.over{border-color:#7c5cff;background:#1b1830}.drop b{color:#e6e6e6}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-button{margin-top:18px;width:100%;padding:12px;border:0;border-radius:8px;background:#7c5cff;color:#fff;font-size:15px;cursor:pointer}
-button:disabled{opacity:.5}pre{white-space:pre-wrap;word-break:break-all;font-size:12px;max-height:380px;overflow:auto}
-.files{list-style:none;margin:8px 0 0;padding:0;font-size:13px}
-.files li{display:flex;justify-content:space-between;gap:8px;padding:6px 10px;border:1px solid #2a2f3a;border-radius:8px;margin-top:6px;word-break:break-all}
-.files a{cursor:pointer;color:#9aa4b2}.files a:hover{color:#ff7b7b}
-details{margin-top:8px}summary{cursor:pointer;font-size:13px}
-.err{color:#ff7b7b}.ok{color:#6ee7a0}.warn{color:#f5c26b}small{color:#6b7482}
-.links{margin:6px 0;font-size:13px}.links a{color:#a999ff;margin-right:12px}
-.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;margin-right:6px;border:1px solid #3a4150;color:#9aa4b2}
-.tag.kw{border-color:#7c5cff;color:#c9bdff}.tag.g{border-color:#2f7d5b;color:#6ee7a0}.tag.un{border-color:#8a6d2f;color:#f5c26b}
-.plan{font-size:13px;color:#9aa4b2;margin-top:10px;line-height:1.6}.plan:empty{display:none}
-.chk{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;color:#9aa4b2}.chk input{width:auto}.chk[hidden]{display:none}
-</style></head><body><main>
-<h1>市场链路 · 数据上传</h1>
-<form id="f" class="card">
- <label>数据文件 (.txt / .csv / .xlsx)：关键词导出和 Google Trends 导出一起拖进来，自动归类</label>
- <div class="drop" id="d1"><span id="n1">拖拽一个或多个文件到这里，或 <b>点击选择</b></span>
- <input type="file" id="kw" accept=".txt,.csv,.xlsx" multiple hidden></div>
- <ul id="list" class="files"></ul><div id="plan" class="plan"></div>
- <label>定义表 definition（可选，.xlsx 工作簿）</label>
- <div class="drop" id="d2"><span id="n2">可不传：用下方 market + seed 生成</span>
- <input type="file" id="df" accept=".xlsx" hidden></div>
- <div class="row"><div><label>run_id</label><input name="run_id" required></div>
- <div><label>period</label><input name="period" placeholder="2026-12（文件名带 YYYYMM 时可不填）"></div>
- <div><label>country</label><input name="country" required></div>
- <div><label>platform</label><input name="platform" required></div>
- <div><label>market</label><input name="market"></div>
- <div><label>seed</label><input name="seed"></div></div>
- <label>运行方式</label>
- <select name="mode"><option value="run">五步接力 /run</option><option value="run_chain">Connector 一口气 /run_chain</option></select>
- <label class="chk" id="shardrow" hidden><input type="checkbox" name="allow_shard" value="true">
-  allow_shard：这些文件确实是不同市场（同期同国家同平台、关键词重叠 &gt;10% 时默认会被分页守卫拦下）</label>
- <button id="go">开始运行</button>
-</form>
-<div class="card"><b>结果</b><pre id="out"><small>尚未运行</small></pre></div>
-</main><script>
+:root{--bg:#0b0d12;--panel:#13161d;--panel2:#191d27;--line:#262b38;--text:#e6e9f0;--dim:#8b93a5;--acc:#6d5ef0;--acc2:#8577ff;--ok:#34c77b;--warn:#e5b64f;--err:#e5625e;--r:12px}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--text);font:15px/1.65 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;min-height:100vh}
+.wrap{max-width:1080px;margin:0 auto;padding:32px 24px 80px}
+header.top{display:flex;align-items:baseline;gap:14px;margin-bottom:28px}
+header.top h1{font-size:22px;font-weight:700;letter-spacing:.5px}
+header.top .sub{color:var(--dim);font-size:13px}
+.chips{margin-left:auto;display:flex;gap:8px}
+.chip{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--dim);background:var(--panel)}
+.chip.ok{color:var(--ok);border-color:#1f4534}
+.chip.bad{color:var(--err);border-color:#4a2626}
+.grid{display:grid;grid-template-columns:1.15fr .85fr;gap:20px;align-items:start}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:20px 22px}
+.card h2{font-size:14px;color:var(--dim);font-weight:600;margin-bottom:14px;letter-spacing:1px}
+.drop{border:1.5px dashed #333a4d;border-radius:10px;padding:26px 16px;text-align:center;color:var(--dim);cursor:pointer;transition:.15s;background:var(--panel2)}
+.drop:hover,.drop.over{border-color:var(--acc);color:var(--text)}
+.drop b{color:var(--acc2)}
+.drop.small{padding:12px;font-size:13px}
+ul.files{list-style:none;margin-top:12px;display:flex;flex-direction:column;gap:6px}
+ul.files li{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 12px;font-size:13px}
+ul.files li .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+ul.files li a{color:var(--dim);text-decoration:none;cursor:pointer;flex:none}
+ul.files li a:hover{color:var(--err)}
+.tag{display:inline-block;font-size:11px;padding:1px 8px;border-radius:999px;flex:none;border:1px solid}
+.tag.kw{color:#b3a5ff;border-color:#4a3d99}
+.tag.g{color:#5fd6a0;border-color:#1f4534}
+.tag.un{color:var(--warn);border-color:#4d4022}
+.plan{font-size:12.5px;color:var(--dim);margin-top:12px;line-height:1.7}
+.plan:empty{display:none}
+.plan .err,.err{color:var(--err)}
+.warn{color:var(--warn)}
+label.f{display:block;font-size:12.5px;color:var(--dim);margin:14px 0 5px}
+input,select{width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:9px 12px;font-size:14px;outline:none}
+input:focus,select:focus{border-color:var(--acc)}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
+.chk{display:flex;gap:8px;align-items:flex-start;margin-top:14px;font-size:12.5px;color:var(--dim)}
+.chk input{width:auto;margin-top:4px}
+.chk[hidden]{display:none}
+button.go{width:100%;margin-top:20px;padding:13px;font-size:15px;font-weight:600;border:0;border-radius:10px;background:var(--acc);color:#fff;cursor:pointer;transition:.15s}
+button.go:hover:not(:disabled){background:var(--acc2)}
+button.go:disabled{opacity:.45;cursor:default}
+.rescard{margin-top:20px}
+.runhead{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px}
+.runhead .fns{font-weight:600;font-size:14px;word-break:break-all}
+.pill{font-size:11.5px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
+.pill.done{color:var(--ok);border-color:#1f4534}
+.pill.stop{color:var(--err);border-color:#4a2626}
+.state{font-size:13px;font-weight:600}
+.state.ok{color:var(--ok)}.state.warn{color:var(--warn)}.state.err{color:var(--err)}
+.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.links a{font-size:12.5px;color:var(--acc2);text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:4px 10px;background:var(--panel2)}
+.links a:hover{border-color:var(--acc)}
+.aibox{margin-top:14px;border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:var(--panel2);display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.aibox .t{font-size:13px;color:var(--dim);flex:1;min-width:200px}
+.aibox button{background:var(--acc);border:0;color:#fff;font-size:13.5px;font-weight:600;padding:9px 18px;border-radius:8px;cursor:pointer}
+.aibox button:hover:not(:disabled){background:var(--acc2)}
+.aibox button:disabled{opacity:.5;cursor:default}
+.aibox a.rl{color:var(--acc2);font-weight:700;text-decoration:none;font-size:14px}
+pre.raw{margin-top:12px;font-size:11.5px;color:var(--dim);white-space:pre-wrap;word-break:break-all;max-height:340px;overflow:auto;background:#0d1017;border-radius:8px;padding:12px;cursor:pointer}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid #ffffff55;border-top-color:#fff;border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.empty{color:var(--dim);font-size:13px;text-align:center;padding:30px 0}
+</style></head><body>
+<div class="wrap">
+<header class="top">
+ <h1>市场链路控制台</h1><span class="sub">Market Insight · V3</span>
+ <div class="chips"><span class="chip" id="chipSvc">服务 …</span><span class="chip" id="chipAi">AI …</span></div>
+</header>
+<div class="grid">
+ <div>
+  <div class="card">
+   <h2>数据文件</h2>
+   <div class="drop" id="d1"><span id="n1">把关键词导出和 Google 趋势导出一起拖进来，或 <b>点击选择</b><br><small>支持 .xlsx / .csv / .txt · 自动归类 · 同一次拉取的多个分页会自动合并为一次运行</small></span>
+   <input type="file" id="kw" accept=".txt,.csv,.xlsx" multiple hidden></div>
+   <ul class="files" id="list"></ul><div class="plan" id="plan"></div>
+   <label class="f">定义表 definition（可选）</label>
+   <div class="drop small" id="d2"><span id="n2">可不传：用右边 market + seed 自动生成</span>
+   <input type="file" id="df" accept=".xlsx" hidden></div>
+  </div>
+ </div>
+ <div>
+  <div class="card">
+   <h2>运行参数</h2>
+   <form id="f">
+    <div class="row2">
+     <div><label class="f">run_id</label><input name="run_id" required placeholder="如 12"></div>
+     <div><label class="f">period</label><input name="period" placeholder="2026-12（文件名带月份可空）"></div>
+     <div><label class="f">country</label><input name="country" required value="USA"></div>
+     <div><label class="f">platform</label><input name="platform" required value="AMAZON"></div>
+     <div><label class="f">market</label><input name="market" placeholder="如 MKT-ODH"></div>
+     <div><label class="f">seed</label><input name="seed" placeholder="如 outdoor furniture"></div>
+    </div>
+    <label class="f">运行方式</label>
+    <select name="mode"><option value="run">五步接力 /run</option><option value="run_chain">Connector 一口气 /run_chain</option></select>
+    <label class="chk" id="shardrow" hidden><input type="checkbox" name="allow_shard" value="true"><span>allow_shard：确认这些文件是不同市场（同期同国家同平台、关键词重叠 &gt;10% 时默认会被分页守卫拦下）</span></label>
+    <button class="go" id="go" type="submit">开始运行</button>
+   </form>
+  </div>
+ </div>
+</div>
+<div id="results"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
 const OK=/\.(txt|csv|xlsx)$/i;
 const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
 const kb=f=>Math.round(f.size/1024)+' KB';
-let kws=[],busy=false;   // kws: [{file, info, pending}]，info 来自 /inspect
+let kws=[],busy=false;
 const isG=x=>x.info&&x.info.kind==='google';
 const runs=()=>kws.filter(x=>!isG(x)), goog=()=>kws.filter(isG);
-// period 容错：2026_12 / 2026/12 / 202612 都按 2026-12；写不对返回 null
 const normP=v=>{v=(v||'').trim();if(!v)return '';const m=v.match(/^(20\d{2})\s*[-_\/.年 ]?\s*(0?[1-9]|1[0-2])\s*月?$/);
  return m?m[1]+'-'+String(+m[2]).padStart(2,'0'):null};
-// 文件名里带 YYYYMM 的关键词导出以文件名为准（清洗引擎遇到与文件名冲突的 period 会停）
-const periodOf=x=>(x.info&&x.info.period_from_name)||normP(f.period.value);
-// 同一次拉取的多个分页导出合并为一次运行（服务端合并），run_id 不加后缀
-const rid=()=>f.run_id.value.trim();
+const periodOf=x=>(x.info&&x.info.period_from_name)||normP($('f').period.value);
+
+// 头部状态
+(async()=>{try{const h=await(await fetch('/health')).json();
+ const n=Object.values(h.configured||{}).filter(Boolean).length;
+ $('chipSvc').textContent='服务 '+n+'/6';$('chipSvc').className='chip '+(n===6?'ok':'bad')}catch{$('chipSvc').textContent='服务异常';$('chipSvc').className='chip bad'}
+ try{const p=await(await fetch('/ai_ping')).json();
+ $('chipAi').textContent=p.ok?'AI 就绪':'AI 未就绪';$('chipAi').className='chip '+(p.ok?'ok':'bad');$('chipAi').title=p.detail||''}catch{$('chipAi').textContent='AI 未知'}})();
+
 function tag(x){if(x.pending)return '<span class="tag">识别中…</span>';const o=x.info;
- if(!o)return '<span class="tag un">未识别 · 按关键词文件处理</span>';
- if(o.kind==='google')return '<span class="tag g">Google 趋势 · '+esc(o.label||'')+(o.term?' · '+esc(o.term):'')+(o.rank?' · '+esc(o.rank):'')+'</span>';
+ if(!o)return '<span class="tag un">未识别 · 按关键词处理</span>';
+ if(o.kind==='google')return '<span class="tag g">Google · '+esc(o.label||'')+(o.term?' · '+esc(o.term):'')+'</span>';
  if(o.kind==='keywords')return '<span class="tag kw">关键词导出</span>';
- return '<span class="tag un">未识别 · 按关键词文件处理</span>'}
-function draw(){const R=runs(),G=goog(),fp=normP(f.period.value);
- list.innerHTML=kws.map((x,i)=>{let extra='';
+ return '<span class="tag un">未识别</span>'}
+function draw(){const R=runs(),G=goog(),fp=normP($('f').period.value);
+ $('list').innerHTML=kws.map((x,i)=>{let extra='';
   if(!isG(x)&&!x.pending){const p=periodOf(x),fromName=x.info&&x.info.period_from_name;
-   extra=' · period: '+(p?esc(p)+(fromName?'（来自文件名'+(fp&&fp!==fromName?'，覆盖表单的 '+esc(fp):'')+'）':''):'<span class=err>待填</span>')}
-  return '<li><span>'+tag(x)+esc(x.file.name)+' <small>('+kb(x.file)+')'+extra+'</small></span><a data-i="'+i+'" title="移除">✕</a></li>'}).join('');
- n1.innerHTML=kws.length?'已选 '+kws.length+' 个文件，可继续拖拽或 <b>点击添加</b>':'拖拽一个或多个文件到这里，或 <b>点击选择</b>';
+   extra='<span style="color:var(--dim)">'+ (p?esc(p)+(fromName?'（文件名）':''):'<span class=err>待填 period</span>')+'</span>'}
+  return '<li>'+tag(x)+'<span class="nm">'+esc(x.file.name)+'</span>'+extra+'<span style="color:var(--dim);flex:none">'+kb(x.file)+'</span><a data-i="'+i+'">✕</a></li>'}).join('');
+ $('n1').innerHTML=kws.length?'已选 '+kws.length+' 个文件，可继续拖拽或 <b>点击添加</b>':'把关键词导出和 Google 趋势导出一起拖进来，或 <b>点击选择</b><br><small>支持 .xlsx / .csv / .txt · 自动归类 · 同一次拉取的多个分页会自动合并为一次运行</small>';
  let p='';
  if(kws.length&&!kws.some(x=>x.pending)){
+  if(R.length>1)p+='<span style="color:var(--ok)">'+R.length+' 个关键词分页将合并为一次运行。</span><br>';
   if(G.length){const ts=G.filter(x=>x.info.table==='time_series'||x.info.table==='workbook').length;
-   p+=R.length?'Google 趋势文件 '+G.length+' 个：不单独运行，随关键词文件一起进清洗（'+ts+' 次拉取）。':'';
-   if(!ts)p+='<br><span class=warn>没有 time_series 文件：单独的地区 / 相关表清洗引擎用不上，会被忽略。</span>'}
-  if(!R.length)p+='<span class=err>这批文件里没有关键词导出：Google 趋势文件要和关键词导出一起跑。</span>'}
- plan.innerHTML=p;
- go.textContent=R.length>1?'开始运行（'+R.length+' 个关键词分页将合并为一次运行'+(G.length?' + '+G.length+' 个 Google 文件':'')+'）':'开始运行'}
+   p+='Google 趋势 '+G.length+' 个：随关键词一起进清洗（'+ts+' 次拉取）。';
+   if(!ts)p+=' <span class=warn>没有 time_series 文件，地区/相关表会被忽略。</span>'}
+  if(!R.length)p+='<span class=err>没有关键词导出：Google 趋势文件要和关键词导出一起跑。</span>'}
+ $('plan').innerHTML=p;
+ $('go').textContent=R.length?('开始运行'+(R.length>1?'（'+R.length+' 个分页合并）':'')):'开始运行'}
 async function look(x){try{const fd=new FormData();fd.set('file',x.file);const r=await fetch('/inspect',{method:'POST',body:fd});
   x.info=r.ok?await r.json():null}catch{x.info=null}x.pending=false;draw()}
 function add(fl){if(busy)return;let bad=[];
  for(const x of fl){if(!OK.test(x.name)){bad.push(x.name);continue}
-  if(!kws.some(k=>k.file.name===x.name&&k.file.size===x.size&&k.file.lastModified===x.lastModified)){
-   const it={file:x,info:null,pending:true};kws.push(it);it.job=look(it)}}
- draw();if(bad.length)n1.innerHTML='<span class=err>已跳过（仅支持 txt / csv / xlsx）：'+esc(bad.join('、'))+'</span>'}
-function zone(dz,inp,drop){dz.onclick=()=>inp.click();
- dz.ondragover=e=>{e.preventDefault();dz.classList.add('over')};
- dz.ondragleave=()=>dz.classList.remove('over');
- dz.ondrop=e=>{e.preventDefault();dz.classList.remove('over');drop(e.dataTransfer.files)}}
-zone(d1,kw,add);kw.onchange=()=>{add(kw.files);kw.value=''};
-list.onclick=e=>{const i=e.target.dataset.i;if(i===undefined||busy)return;kws.splice(+i,1);draw()};
-f.run_id.oninput=draw;f.period.oninput=draw;
-f.mode.onchange=()=>{shardrow.hidden=f.mode.value!=='run_chain'};f.mode.onchange();
-const NAMES={cleanse:'1 清洗',filter:'2 筛选',analyze:'3 分析',aggregate:'4 汇总',report:'5 报告'};
-const safe=u=>typeof u==='string'&&/^\/runs\/[\w.\-\/]+$/.test(u);
-function links(o){let h='';if(!o||typeof o!=='object')return h;
- if(safe(o.final_zip))h+='<a href="'+o.final_zip+'" download>⬇ 下载全部产物 (zip)</a>';
- if(safe(o.summary))h+='<a href="'+o.summary+'" target="_blank">运行摘要</a>';
- for(const k in (o.summaries||{}))if(safe(o.summaries[k]))h+='<a href="'+o.summaries[k]+'" target="_blank">'+(NAMES[k]||esc(k))+' 摘要</a>';
- return h?'<div class="links">'+h+'</div>':''}
-function setDef(x){if(!x)return;if(!/\.xlsx$/i.test(x.name)){n2.innerHTML='<span class=err>定义表仅支持 .xlsx 工作簿</span>';df.value='';return}
- const dt=new DataTransfer();dt.items.add(x);df.files=dt.files;n2.textContent=x.name+' ('+kb(x)+')'}
-zone(d2,df,fl=>setDef(fl[0]));df.onchange=()=>setDef(df.files[0]);
-f.onsubmit=async e=>{e.preventDefault();
- if(!kws.length){out.innerHTML='<span class=err>请先选择文件</span>';return}
- go.disabled=true;await Promise.all(kws.map(x=>x.job));go.disabled=false;
+  if(kws.some(y=>y.file.name===x.name&&y.file.size===x.size))continue;
+  const it={file:x,info:null,pending:true};kws.push(it);it.job=look(it)}
+ if(bad.length)alert('已跳过不支持的文件：'+bad.join('、'));draw()}
+$('d1').onclick=()=>$('kw').click();$('kw').onchange=e=>{add([...e.target.files]);e.target.value=''};
+$('d2').onclick=()=>$('df').click();$('df').onchange=e=>{$('n2').textContent=e.target.files[0]?e.target.files[0].name:'可不传：用右边 market + seed 自动生成'};
+['dragover','dragleave','drop'].forEach(ev=>$('d1').addEventListener(ev,e=>{e.preventDefault();$('d1').classList.toggle('over',ev==='dragover');if(ev==='drop')add([...e.dataTransfer.files])}));
+$('list').onclick=e=>{if(e.target.dataset.i!==undefined){kws.splice(+e.target.dataset.i,1);draw()}};
+$('f').mode.onchange=()=>$('shardrow').hidden=$('f').mode.value!=='run_chain';
+
+const STEPNAMES={cleanse:'清洗',filter:'筛选',analyze:'分析',aggregate:'汇总',report_base:'报告'};
+function runCard(j){const steps=(j.data&&j.data.steps)||[];
+ const pills=steps.map(s=>'<span class="pill '+(s.status==='complete'?'done':'stop')+'">'+esc(STEPNAMES[s.step]||s.step)+' '+esc(s.status||'?')+'</span>').join('');
+ let links='';
+ if(j.data){const safe=u=>typeof u==='string'&&/^\/runs\/[\w.\-\/]+$/.test(u);
+  const L=[];if(safe(j.data.final_zip))L.push('<a href="'+j.data.final_zip+'">⬇ 全部产物</a>');
+  for(const k in (j.data.summaries||{}))if(safe(j.data.summaries[k]))L.push('<a href="'+j.data.summaries[k]+'" target="_blank">'+esc(STEPNAMES[k]||k)+'摘要</a>');
+  links=L.join('')}
+ let ai='';
+ if(j.ok&&j.run_id){
+  ai='<div class="aibox"><span class="t" id="wrs-'+esc(j.run_id)+'">数据已备妥：先复核各步摘要，确认无误后生成 AI 报告（此时才开始调用 AI）。</span><button id="wrb-'+esc(j.run_id)+'" onclick="wr(\''+esc(j.run_id)+'\')">生成 AI 报告</button></div>'}
+ return '<div class="card rescard"><div class="runhead"><span class="fns">'+esc(j.names.join(' + '))+'</span>'+
+  '<span class="pill">'+esc(j.run_id)+'</span><span class="pill">'+esc(j.period)+'</span>'+(j.files.length>1?'<span class="pill">'+j.files.length+' 分页已合并</span>':'')+
+  '<span class="state '+j.cls+'">'+esc(j.state)+'</span></div>'+
+  (pills?'<div class="links" style="margin-top:10px">'+pills+'</div>':'')+
+  (links?'<div class="links">'+links+'</div>':'')+ai+
+  '<pre class="raw" title="点击展开/收起" onclick="this.classList.toggle(\'open\')" style="'+(j.rawOpen?'':'max-height:60px;opacity:.7')+'">'+esc(j.body)+'</pre></div>'}
+
+async function wr(rid){const btn=$('wrb-'+rid),stat=$('wrs-'+rid);if(!btn)return;btn.disabled=true;
+ stat.innerHTML='<span class="spin"></span>AI 写稿中…通常 1-3 分钟，可离开此页面稍后再来';
+ try{
+  let r=await fetch('/runs/'+encodeURIComponent(rid)+'/write_report',{method:'POST'});
+  let o=await r.json();
+  if(o.status==='failed')throw new Error(o.detail||'');
+  // 轮询
+  for(let i=0;i<80;i++){await new Promise(res=>setTimeout(res,5000));
+   o=await(await fetch('/runs/'+encodeURIComponent(rid)+'/write_report')).json();
+   if(o.status==='written'){stat.innerHTML='已生成（draft，待 owner 签字）';btn.outerHTML='<a class="rl" href="'+o.report_url+'" target="_blank">查看 AI 报告 →</a>';return}
+   if(o.status==='failed')throw new Error(o.detail||'unknown')}
+  throw new Error('超时：写了 6 分钟还没好，稍后再点一次试试')}
+ catch(x){stat.textContent='失败：'+String(x.message||x).slice(0,300);btn.disabled=false}}
+
+$('f').onsubmit=async e=>{e.preventDefault();
+ if(busy)return;
+ if(!kws.length){alert('请先选择文件');return}
+ busy=true;$('go').disabled=true;await Promise.all(kws.map(x=>x.job));busy=false;$('go').disabled=false;
  const R=runs(),G=goog();
- if(!R.length){out.innerHTML='<span class=err>这批文件里没有关键词导出：Google 趋势文件要和关键词导出一起跑</span>';return}
- if(normP(f.period.value)===null){out.innerHTML='<span class=err>period 要写成 YYYY-MM（如 2026-12）</span>';return}
+ if(!R.length){alert('这批文件里没有关键词导出：Google 趋势文件要和关键词导出一起跑');return}
+ if(normP($('f').period.value)===null){alert('period 要写成 YYYY-MM（如 2026-12）');return}
  const noP=R.filter(x=>!periodOf(x));
- if(noP.length){out.innerHTML='<span class=err>请填写 period：这些文件名里没有月份 — '+esc(noP.map(x=>x.file.name).join('、'))+'</span>';return}
- const mode=f.mode.value,jobs=[{files:R.map(x=>x.file),names:R.map(x=>x.file.name),period:periodOf(R[0]),run_id:rid(),state:'等待中',cls:'',body:'',links:'',actions:''}];
- const show=()=>{out.innerHTML=jobs.map(j=>'<details'+(j.body?' open':'')+'><summary>'+esc(j.names.join(' + '))+
-  ' <small>run_id: '+esc(j.run_id)+' · period: '+esc(j.period)+(G.length?' · + '+G.length+' 个 Google 文件':'')+(j.files.length>1?' · '+j.files.length+' 个分页已合并':'')+'</small> — <span class="'+j.cls+'">'+esc(j.state)+'</span></summary>'+j.links+(j.actions||'')+esc(j.body)+'</details>').join('')};
- busy=true;go.disabled=true;show();
- for(const j of jobs){j.state='运行中…（可能需要几分钟）';show();
-  const fd=new FormData(f);fd.delete('mode');fd.set('run_id',j.run_id);if(mode!=='run_chain')fd.delete('allow_shard');
-  for(const kf of j.files)fd.append('keywords',kf);fd.set('period',j.period);for(const g of G)fd.append('trends',g.file);if(df.files[0])fd.set('definition',df.files[0]);
-  try{const r=await fetch('/'+mode,{method:'POST',body:fd});const t=await r.text();
-   let o=null;try{o=JSON.parse(t);j.body=JSON.stringify(o,null,2)}catch{j.body=t}
-   j.links=links(o);
-   if(!r.ok){j.cls='err';j.state='失败 · HTTP '+r.status+(o&&(o.verdict||typeof o.detail==='string')?' · '+String(o.verdict||o.detail).slice(0,160):'')}
-   else if(o&&o.check&&!o.check.passed){j.cls='warn';j.state='已跑完 · 数据待复核，确认后可生成 AI 报告'}
+ if(noP.length){alert('请填写 period：这些文件名里没有月份 — '+noP.map(x=>x.file.name).join('、'));return}
+ const mode=$('f').mode.value;
+ const j={files:R.map(x=>x.file),names:R.map(x=>x.file.name),period:periodOf(R[0]),run_id:$('f').run_id.value.trim(),state:'运行中…（几分钟）',cls:'',body:'',data:null,ok:false,rawOpen:false};
+ $('results').innerHTML=runCard(j);
+ const redraw=()=>{$('results').innerHTML=runCard(j)};
+ busy=true;$('go').disabled=true;
+ try{
+  const fd=new FormData($('f'));fd.delete('mode');fd.set('run_id',j.run_id);if(mode!=='run_chain')fd.delete('allow_shard');
+  for(const kf of j.files)fd.append('keywords',kf);
+  fd.set('period',j.period);for(const g of G)fd.append('trends',g.file);
+  if($('df').files[0])fd.set('definition',$('df').files[0]);
+  const r=await fetch('/'+mode,{method:'POST',body:fd});
+  const t=await r.text();
+  let o=null;try{o=JSON.parse(t)}catch{}
+  j.data=o;j.body=o?JSON.stringify(o,null,2):t;
+  if(!r.ok){j.cls='err';j.state='失败 · HTTP '+r.status+(o&&(o.verdict||typeof o.detail==='string')?' · '+String(o.verdict||o.detail).slice(0,160):'');j.rawOpen=true}
+  else{j.ok=true;
+   if(o&&o.check&&!o.check.passed){j.cls='warn';j.state='已跑完 · 待复核'}
    else{j.cls='ok';j.state='完成'}
-   if(r.ok&&o&&j.run_id)j.actions='<div style="margin:10px 0"><button onclick="wr(\''+esc(j.run_id)+'\',this)">生成 AI 报告</button> <span class=wrstat style="font-size:13px;color:#9aa4b2"></span></div>';
-   if(o&&o.google&&o.google.warning){j.cls=j.cls==='ok'?'warn':j.cls;j.state+=' · Google 数据未进入本次运行'}}
-  catch(x){j.state='请求失败';j.cls='err';j.body=String(x)}
-  show()}
- busy=false;go.disabled=false};
-async function wr(rid,btn){btn.disabled=true;const stat=btn.parentElement.querySelector('.wrstat');
- stat.textContent='AI 写稿中…（大约 1-2 分钟，不要关页面）';
- try{const r=await fetch('/runs/'+encodeURIComponent(rid)+'/write_report',{method:'POST'});const o=await r.json();
-  if(r.ok&&o.status==='written'){stat.innerHTML=' 已生成 → <a href="'+o.report_url+'" target="_blank"><b>查看 AI 报告</b></a>（draft，待 owner 签字）'}
-  else{stat.textContent=' 失败：'+String(o.detail||r.status).slice(0,200);btn.disabled=false}}
- catch(x){stat.textContent=' 请求失败：'+x;btn.disabled=false}}
+   if(o&&o.google&&o.google.warning){j.state+=' · Google 数据未进入'}}
+ }catch(x){j.state='请求失败';j.cls='err';j.body=String(x);j.rawOpen=true}
+ redraw();busy=false;$('go').disabled=false};
 </script></body></html>
