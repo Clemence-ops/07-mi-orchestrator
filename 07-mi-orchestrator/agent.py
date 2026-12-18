@@ -251,20 +251,63 @@ def _google_pulls(files):
     return out, report
 
 
+def _merge_keyword_exports(items):
+    """一次拉取的分页导出（卖家精灵每 ~2000 行拆一个文件）合并为一个工作簿：
+    首文件表头为准，其余按列名对齐（缺的列留空）；追加 source_file 列保留血统（引擎 C02 会把它列为 unknown 列丢弃，trace 里可见）。"""
+    from openpyxl import load_workbook
+    headers, rows, per_file = None, [], []
+    for name, data in items:
+        name, data = _as_xlsx(name, data)
+        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        ws = wb[wb.sheetnames[0]]
+        it = ws.iter_rows(values_only=True)
+        try:
+            hdr = [str(c).strip() if c is not None else "" for c in next(it)]
+        except StopIteration:
+            wb.close()
+            raise HTTPException(400, f"{name} 是空的（没有表头）")
+        if headers is None:
+            headers = hdr
+        pos = {h: i for i, h in enumerate(hdr)}
+        n = 0
+        for r in it:
+            if all(v is None for v in r):
+                continue
+            rows.append([r[pos[h]] if h in pos and pos[h] < len(r) else None for h in headers] + [name])
+            n += 1
+        per_file.append((name, n))
+        wb.close()
+    base = os.path.splitext(_fname(items[0][0], "keywords.xlsx"))[0]
+    merged_name = f"{base}__merged{len(items)}files.xlsx"
+    return merged_name, _xlsx_bytes([("Sheet1", [headers + ["source_file"]] + rows)]), per_file
+
+
 def _intake(keywords, period, trends):
-    """/run 与 /run_chain 共用：关键词文件转 xlsx、period 定值、Google 文件拼成拉取工作簿。"""
-    raw = keywords.file.read()
-    info = _sniff(keywords.filename or "keywords.xlsx", raw)
-    if info["kind"] == "google":
-        raise HTTPException(400, f"{info['file']} 是 Google Trends 导出（{info['label']}），不是关键词导出："
-                                 "把它和关键词导出一起上传即可（门户会自动归类；API 里放进 trends 字段）")
-    kw_name, kw_bytes = _as_xlsx(keywords.filename, raw)
+    """/run 与 /run_chain 共用：关键词文件（一份或同一次拉取的多个分页）转/并 xlsx、period 定值、Google 文件拼成拉取工作簿。"""
+    items = [(f.filename, f.file.read()) for f in keywords if f and f.filename]
+    if not items:
+        raise HTTPException(400, "没有关键词文件")
+    for n, raw in items:
+        info = _sniff(n or "keywords.xlsx", raw)
+        if info["kind"] == "google":
+            raise HTTPException(400, f"{info['file']} 是 Google Trends 导出（{info['label']}），不是关键词导出："
+                                     "把它和关键词导出一起上传即可（门户会自动归类；API 里放进 trends 字段）")
+    merged_files = None
+    if len(items) == 1:
+        kw_name, kw_bytes = _as_xlsx(items[0][0], items[0][1])
+    else:
+        # 分页守卫：文件名里带了月份就必须全部一致，否则不是同一次拉取，拒绝合并
+        months = {m for m in (_name_month(n) for n, _ in items) if m}
+        if len(months) > 1:
+            raise HTTPException(400, "这些关键词文件月份不一致（" + "、".join(sorted(months)) +
+                                     "），不像同一次拉取的分页，已拒绝合并：请分开上传")
+        kw_name, kw_bytes, merged_files = _merge_keyword_exports(items)
     g = [(t.filename, t.file.read()) for t in (trends or []) if t and t.filename]
     for n, _ in g:
         if not n.lower().endswith(ALLOWED_EXT):
             raise HTTPException(400, f"trends 仅支持 {' / '.join(e[1:] for e in ALLOWED_EXT)}，收到: {n}")
     pulls, report = _google_pulls(g) if g else ([], None)
-    return kw_name, kw_bytes, _period(period, kw_name), pulls, report
+    return kw_name, kw_bytes, _period(period, kw_name), pulls, report, merged_files
 
 
 def _post(client, step, path, **kw):
@@ -402,6 +445,7 @@ def run_pipeline(run_id, keywords_bytes, keywords_name, period, country, platfor
         # AI 写手（可选）：配置了 AI_API_KEY 就自动把骨架写成正文、裁决候选（全部标 draft，owner 签字才算数）。
         # 失败或未配置时静默退回"待人工填写"状态，链路不受影响。
         ai = None
+        ai_err = ""
         try:
             import ai_writer
             ai = ai_writer.write_report(
@@ -410,8 +454,10 @@ def run_pipeline(run_id, keywords_bytes, keywords_name, period, country, platfor
                 (record[1].decode("utf-8", "replace") if record else "id,decision,reason,report_section,decided_by\n"),
                 (candidates[1].decode("utf-8", "replace") if candidates else None),
                 log[1].decode("utf-8", "replace"))
-        except Exception:
+            ai_err = getattr(ai_writer, "LAST_ERROR", "")
+        except Exception as e:
             ai = None
+            ai_err = f"{type(e).__name__}: {e}"
         if ai:
             report = ("report.md", ai["report_md"].encode("utf-8"))
             record = ("analysis_record.csv", ai["record_csv"].encode("utf-8"))
@@ -424,7 +470,8 @@ def run_pipeline(run_id, keywords_bytes, keywords_name, period, country, platfor
                 except OSError:
                     pass
         else:
-            rec["ai_writer"] = {"status": "skipped", "note": "未配置 AI_API_KEY 或调用失败，报告待人工填写"}
+            rec["ai_writer"] = {"status": "skipped",
+                                "note": "未配置 AI_API_KEY 或调用失败，报告待人工填写" + (f"；错误：{ai_err}" if ai_err else "")}
 
         files = {"report": report, "log": log}
         if record:
@@ -453,6 +500,14 @@ def ai_report(run_id: str):
     if not DATA_DIR or not os.path.exists(p):
         raise HTTPException(404, "no ai report draft (AI writer not run or failed)")
     return open(p, encoding="utf-8").read()
+
+
+@app.get("/ai_ping")
+def ai_ping():
+    """验证 AI 配置：不动链路，直接试一次最小调用。"""
+    import ai_writer
+    ok, detail = ai_writer.ping()
+    return {"ok": ok, "detail": detail, "model": ai_writer.MODEL, "base_url": ai_writer.BASE_URL}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -528,35 +583,43 @@ def inspect(file: UploadFile):
 
 
 @app.post("/run")
-def run(keywords: UploadFile, run_id: str = Form(...), period: str = Form(""),
+def run(keywords: list[UploadFile] = File(...), run_id: str = Form(...), period: str = Form(""),
         country: str = Form(...), platform: str = Form(...),
         market: str = Form(""), seed: str = Form(""), definition: UploadFile | None = None,
         trends: list[UploadFile] | None = File(None)):
-    _rid(run_id); _ext_ok(keywords, "keywords"); _ext_ok(definition, "definition", (".xlsx",))
+    _rid(run_id); _ext_ok(definition, "definition", (".xlsx",))
+    for _k in keywords:
+        _ext_ok(_k, "keywords")
     if definition and not definition.filename:
         definition = None
     if not definition and not market:
         raise HTTPException(400, "给 definition 文件，或给已注册 market（+seed）")
-    kw_name, kw_bytes, period, pulls, google = _intake(keywords, period, trends)
-    return run_pipeline(run_id, kw_bytes, kw_name, period, country, platform,
+    kw_name, kw_bytes, period, pulls, google, merged_files = _intake(keywords, period, trends)
+    rec = run_pipeline(run_id, kw_bytes, kw_name, period, country, platform,
                         market, seed,
                         definition.file.read() if definition else None,
                         _fname(definition.filename, "definition.xlsx") if definition else None,
                         pulls, google)
+    if merged_files:
+        rec["merged_keyword_files"] = [{"file": n, "rows": r} for n, r in merged_files]
+        _remember(run_id, rec)
+    return rec
 
 
 @app.post("/run_chain")
-def run_chain(keywords: UploadFile, run_id: str = Form(...), period: str = Form(""),
+def run_chain(keywords: list[UploadFile] = File(...), run_id: str = Form(...), period: str = Form(""),
               country: str = Form(...), platform: str = Form(...),
               market: str = Form(""), seed: str = Form(""), definition: UploadFile | None = None,
               resume: bool = Form(False), allow_shard: bool = Form(False),
               trends: list[UploadFile] | None = File(None)):
-    _rid(run_id); _ext_ok(keywords, "keywords"); _ext_ok(definition, "definition", (".xlsx",))
+    _rid(run_id); _ext_ok(definition, "definition", (".xlsx",))
+    for _k in keywords:
+        _ext_ok(_k, "keywords")
     if definition and not definition.filename:
         definition = None
     if not definition and not market:
         raise HTTPException(400, "给 definition 文件，或给已注册 market（+seed）")
-    kw_name, kw_bytes, period, pulls, google = _intake(keywords, period, trends)
+    kw_name, kw_bytes, period, pulls, google, merged_files = _intake(keywords, period, trends)
     data = {"run_id": run_id, "period": period, "country": country, "platform": platform,
             "resume": str(resume).lower(), "allow_shard": str(allow_shard).lower()}
     files = [("keywords", (kw_name, kw_bytes))] + [("trends", (n, b)) for n, b in pulls]

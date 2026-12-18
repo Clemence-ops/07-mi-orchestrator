@@ -12,6 +12,7 @@ BASE_URL = os.environ.get("AI_BASE_URL", "https://api.moonshot.cn/v1").rstrip("/
 API_KEY = os.environ.get("AI_API_KEY", "")
 MODEL = os.environ.get("AI_MODEL", "kimi-k2-0905-preview")
 TIMEOUT = float(os.environ.get("AI_TIMEOUT", "300"))
+LAST_ERROR = ""
 
 RULES = """You are the analyst for a market-insight pipeline. The deterministic engine has prepared everything; you write the report body.
 
@@ -39,7 +40,10 @@ def _chat(messages):
 
 def write_report(skeleton_md, pack_md, record_csv, candidates_csv=None, log_csv=None):
     """返回 dict(report_md=str, record_csv=str, model=str)；任何失败返回 None。"""
+    global LAST_ERROR
+    LAST_ERROR = ""
     if not API_KEY:
+        LAST_ERROR = "AI_API_KEY 未配置"
         return None
     try:
         parts = ["# Report skeleton\n" + skeleton_md,
@@ -68,5 +72,24 @@ def write_report(skeleton_md, pack_md, record_csv, candidates_csv=None, log_csv=
         w.writeheader()
         w.writerows(rows)
         return {"report_md": report, "record_csv": buf.getvalue(), "model": MODEL}
-    except Exception:
+    except Exception as e:
+        LAST_ERROR = f"{type(e).__name__}: {e}"
         return None
+
+
+def ping():
+    """最小调用验证 key/网络/模型。返回 (ok, 详情)。"""
+    if not API_KEY:
+        return False, "AI_API_KEY 未配置"
+    try:
+        req = urllib.request.Request(
+            BASE_URL + "/chat/completions",
+            data=json.dumps({"model": MODEL, "messages": [{"role": "user", "content": "reply with ok"}], "max_tokens": 5}).encode(),
+            headers={"Authorization": "Bearer " + API_KEY, "Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=30).read()
+        return True, f"{MODEL} @ {BASE_URL} 可用"
+    except urllib.error.HTTPError as e:
+        return False, f"HTTP {e.code}: {e.read()[:200].decode('utf-8', 'replace')}"
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}"
+

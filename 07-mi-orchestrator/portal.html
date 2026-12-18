@@ -56,8 +56,8 @@ const normP=v=>{v=(v||'').trim();if(!v)return '';const m=v.match(/^(20\d{2})\s*[
  return m?m[1]+'-'+String(+m[2]).padStart(2,'0'):null};
 // 文件名里带 YYYYMM 的关键词导出以文件名为准（清洗引擎遇到与文件名冲突的 period 会停）
 const periodOf=x=>(x.info&&x.info.period_from_name)||normP(f.period.value);
-// 每个关键词文件单独跑一次；多个时 run_id 自动加 -01 / -02 … 后缀（Google 文件不占号）
-const rid=i=>{const b=f.run_id.value.trim();return runs().length>1?(b||'run_id')+'-'+String(i+1).padStart(2,'0'):b};
+// 同一次拉取的多个分页导出合并为一次运行（服务端合并），run_id 不加后缀
+const rid=()=>f.run_id.value.trim();
 function tag(x){if(x.pending)return '<span class="tag">识别中…</span>';const o=x.info;
  if(!o)return '<span class="tag un">未识别 · 按关键词文件处理</span>';
  if(o.kind==='google')return '<span class="tag g">Google 趋势 · '+esc(o.label||'')+(o.term?' · '+esc(o.term):'')+(o.rank?' · '+esc(o.rank):'')+'</span>';
@@ -66,17 +66,17 @@ function tag(x){if(x.pending)return '<span class="tag">识别中…</span>';cons
 function draw(){const R=runs(),G=goog(),fp=normP(f.period.value);
  list.innerHTML=kws.map((x,i)=>{let extra='';
   if(!isG(x)&&!x.pending){const p=periodOf(x),fromName=x.info&&x.info.period_from_name;
-   extra=' → run_id: '+esc(rid(R.indexOf(x)))+' · period: '+(p?esc(p)+(fromName?'（来自文件名'+(fp&&fp!==fromName?'，覆盖表单的 '+esc(fp):'')+'）':''):'<span class=err>待填</span>')}
+   extra=' · period: '+(p?esc(p)+(fromName?'（来自文件名'+(fp&&fp!==fromName?'，覆盖表单的 '+esc(fp):'')+'）':''):'<span class=err>待填</span>')}
   return '<li><span>'+tag(x)+esc(x.file.name)+' <small>('+kb(x.file)+')'+extra+'</small></span><a data-i="'+i+'" title="移除">✕</a></li>'}).join('');
  n1.innerHTML=kws.length?'已选 '+kws.length+' 个文件，可继续拖拽或 <b>点击添加</b>':'拖拽一个或多个文件到这里，或 <b>点击选择</b>';
  let p='';
  if(kws.length&&!kws.some(x=>x.pending)){
   if(G.length){const ts=G.filter(x=>x.info.table==='time_series'||x.info.table==='workbook').length;
-   p+=R.length?'Google 趋势文件 '+G.length+' 个：不单独运行，随'+(R.length>1?'每个':'')+'关键词文件一起进清洗（'+ts+' 次拉取）。':'';
+   p+=R.length?'Google 趋势文件 '+G.length+' 个：不单独运行，随关键词文件一起进清洗（'+ts+' 次拉取）。':'';
    if(!ts)p+='<br><span class=warn>没有 time_series 文件：单独的地区 / 相关表清洗引擎用不上，会被忽略。</span>'}
   if(!R.length)p+='<span class=err>这批文件里没有关键词导出：Google 趋势文件要和关键词导出一起跑。</span>'}
  plan.innerHTML=p;
- go.textContent=R.length>1?'开始批量运行（'+R.length+' 个关键词文件'+(G.length?' + '+G.length+' 个 Google 文件':'')+'）':'开始运行'}
+ go.textContent=R.length>1?'开始运行（'+R.length+' 个关键词分页将合并为一次运行'+(G.length?' + '+G.length+' 个 Google 文件':'')+'）':'开始运行'}
 async function look(x){try{const fd=new FormData();fd.set('file',x.file);const r=await fetch('/inspect',{method:'POST',body:fd});
   x.info=r.ok?await r.json():null}catch{x.info=null}x.pending=false;draw()}
 function add(fl){if(busy)return;let bad=[];
